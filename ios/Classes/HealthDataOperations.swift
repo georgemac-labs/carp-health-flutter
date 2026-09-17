@@ -177,6 +177,9 @@ class HealthDataOperations {
             }
         }
 
+        if arguments["includeActivitySummaryRead"] as? Bool == true {
+            typesToRead.insert(HKObjectType.activitySummaryType())
+        }
         healthStore.requestAuthorization(toShare: typesToWrite, read: typesToRead) {
             success, _ in
             DispatchQueue.main.async {

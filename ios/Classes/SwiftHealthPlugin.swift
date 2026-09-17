@@ -6,6 +6,8 @@ import UIKit
 public class SwiftHealthPlugin: NSObject, FlutterPlugin {
     // Health store and type dictionaries
     let healthStore = HKHealthStore()
+    private var summaryStreams: [String: ActivitySummaryStream] = [:]
+    private var messenger: FlutterBinaryMessenger?
     var healthDataTypes = [HKSampleType]()
     var healthDataQuantityTypes = [HKQuantityType]()
     var characteristicsDataTypes = [HKCharacteristicType]()
@@ -48,6 +50,7 @@ public class SwiftHealthPlugin: NSObject, FlutterPlugin {
             name: "flutter_health", binaryMessenger: registrar.messenger()
         )
         let instance = SwiftHealthPlugin()
+        instance.messenger = registrar.messenger()
         registrar.addMethodCallDelegate(instance, channel: channel)
     }
 
@@ -55,6 +58,40 @@ public class SwiftHealthPlugin: NSObject, FlutterPlugin {
         initializeTypes()
 
         switch call.method {
+        case "isActivitySummaryAuthorizationRequired":
+            healthStore.getRequestStatusForAuthorization(toShare: [], read: [HKObjectType.activitySummaryType()]) { status, error in
+                DispatchQueue.main.async {
+                    if let error = error {
+                        result(FlutterError(code: "ACTIVITY_SUMMARY_AUTH", message: error.localizedDescription, details: nil))
+                    } else {
+                        result(status == .shouldRequest)
+                    }
+                }
+            }
+
+        case "disposeActivitySummaryStream":
+            if let args = call.arguments as? [String: Any], let name = args["channel"] as? String {
+                _ = summaryStreams[name]?.onCancel(withArguments: nil)
+            }
+            result(nil)
+
+        case "createActivitySummaryStream":
+            guard let args = call.arguments as? [String: Any],
+                  let name = args["channel"] as? String,
+                  name.hasPrefix("flutter_health/activity_summary/"),
+                  let messenger = messenger else {
+                result(FlutterError(code: "INVALID_ARGUMENT", message: "Missing summary channel", details: nil))
+                return
+            }
+            let channel = FlutterEventChannel(name: name, binaryMessenger: messenger)
+            let stream = ActivitySummaryStream(store: healthStore) { [weak self] in
+                channel.setStreamHandler(nil)
+                self?.summaryStreams.removeValue(forKey: name)
+            }
+            summaryStreams[name] = stream
+            channel.setStreamHandler(stream)
+            result(nil)
+
         case "checkIfHealthDataAvailable":
             healthDataOperations.checkIfHealthDataAvailable(call: call, result: result)
 

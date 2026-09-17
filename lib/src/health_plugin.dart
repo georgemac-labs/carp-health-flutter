@@ -363,6 +363,11 @@ class Health {
   ///   + If specified, each [HealthDataAccess] in this list is requested for its corresponding indexed
   ///   entry in [types]. In addition, the length of this list must be equal to that of [types].
   ///
+  /// * [includeActivitySummaryRead] - Also request Activity Summary read access on
+  ///   iOS in the same prompt. Ignored on Android. Summary access is optional;
+  ///   use [isActivitySummaryAuthorizationRequired] even when workout write access
+  ///   already exists. Read denial cannot be inferred from this method's result.
+  ///
   ///  Caveats:
   ///
   ///  * This method may block if permissions are already granted. Hence, check
@@ -371,7 +376,10 @@ class Health {
   ///    a data type due to privacy concern, this method will return **true if
   ///    the window asking for permission was showed to the user without errors**
   ///    if it is called on iOS with a READ or READ_WRITE access.
-  Future<bool> requestAuthorization(List<HealthDataType> types, {List<HealthDataAccess>? permissions}) async {
+  Future<bool> requestAuthorization(List<HealthDataType> types, {
+    List<HealthDataAccess>? permissions,
+    bool includeActivitySummaryRead = false,
+  }) async {
     await _checkIfHealthConnectAvailableOnAndroid();
     if (permissions != null && permissions.length != types.length) {
       throw ArgumentError('The length of [types] must be same as that of [permissions].');
@@ -410,8 +418,41 @@ class Health {
     final bool? isAuthorized = await _channel.invokeMethod('requestAuthorization', {
       'types': keys,
       "permissions": mPermissions,
+      'includeActivitySummaryRead': includeActivitySummaryRead,
     });
     return isAuthorized ?? false;
+  }
+
+  /// Whether iOS needs to present the optional summary request. This does not
+  /// reveal whether read access was granted; HealthKit keeps that private.
+  Future<bool> isActivitySummaryAuthorizationRequired() async {
+    if (defaultTargetPlatform != TargetPlatform.iOS) {
+      throw UnsupportedError('Activity summaries are only supported on iOS.');
+    }
+    return await _channel.invokeMethod<bool>('isActivitySummaryAuthorizationRequired') ?? false;
+  }
+
+  static int _nextActivitySummarySubscription = 0;
+
+  /// Watches a local Gregorian calendar day, including later HealthKit updates.
+  /// A null event means no summary is available (including denied read access).
+  /// Cancelling the subscription stops its native query.
+  Stream<ActivitySummary?> activitySummaryStream(DateTime day) async* {
+    if (defaultTargetPlatform != TargetPlatform.iOS) {
+      throw UnsupportedError('Activity summaries are only supported on iOS.');
+    }
+    final local = day.toLocal();
+    final id = _nextActivitySummarySubscription++;
+    final name = 'flutter_health/activity_summary/$id';
+    await _channel.invokeMethod<void>('createActivitySummaryStream', {'channel': name});
+    try {
+      yield* EventChannel(name).receiveBroadcastStream({
+        'year': local.year, 'month': local.month, 'day': local.day,
+      }).map((event) => event == null ? null : ActivitySummary.fromMap(Map<String, dynamic>.from(event as Map)));
+    } finally {
+      // Also release a channel if cancellation races its native creation.
+      await _channel.invokeMethod<void>('disposeActivitySummaryStream', {'channel': name});
+    }
   }
 
   /// Obtains health and weight if BMI is requested on Android.
