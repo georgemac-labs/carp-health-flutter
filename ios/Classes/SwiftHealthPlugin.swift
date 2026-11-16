@@ -177,6 +177,15 @@ public class SwiftHealthPlugin: NSObject, FlutterPlugin {
                                     details: nil))
             }
 
+        case "writeWorkoutWithSamples":
+            do {
+                try healthDataWriter.writeWorkoutWithSamples(call: call, result: result)
+            } catch {
+                result(FlutterError(code: "WRITE_ERROR",
+                                    message: "Error writing workout: \(error.localizedDescription)",
+                                    details: nil))
+            }
+
         case "startWorkoutRoute":
             healthDataWriter.startWorkoutRoute(call: call, result: result)
 

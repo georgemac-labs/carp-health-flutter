@@ -34,6 +34,30 @@ class HealthDataReader {
         self.characteristicsTypesDict = characteristicsTypesDict
     }
 
+    static let workoutDistanceTypeKeys = [
+        HealthConstants.DISTANCE_WALKING_RUNNING,
+        HealthConstants.DISTANCE_CYCLING,
+        HealthConstants.DISTANCE_ROWING,
+        HealthConstants.DISTANCE_SWIMMING,
+    ]
+
+    /// Sum of the samples attached to a workout for the first of the given types that has any.
+    /// Workouts saved with HKWorkoutBuilder carry their totals this way; nil means the workout
+    /// has no attached samples of these types (or the OS predates workout statistics).
+    private func workoutTotal(_ workout: HKWorkout, _ typeKeys: [String], _ unit: HKUnit)
+        -> Double?
+    {
+        guard #available(iOS 16.0, *) else { return nil }
+        for key in typeKeys {
+            if let type = dataQuantityTypesDict[key],
+               let sum = workout.statistics(for: type)?.sumQuantity()
+            {
+                return sum.doubleValue(for: unit)
+            }
+        }
+        return nil
+    }
+
     /// Gets health data
     /// - Parameters:
     ///   - call: Flutter method call
@@ -255,11 +279,16 @@ class HealthDataReader {
                         "workoutActivityType": self.workoutActivityTypeMap.first(where: {
                             $0.value == sample.workoutActivityType
                         })?.key,
-                        "totalEnergyBurned": sample.totalEnergyBurned?.doubleValue(
-                            for: HKUnit.kilocalorie()
-                        ),
+                        "totalEnergyBurned": self.workoutTotal(
+                            sample, [HealthConstants.ACTIVE_ENERGY_BURNED], HKUnit.kilocalorie()
+                        ) ?? sample.totalEnergyBurned?.doubleValue(for: HKUnit.kilocalorie()),
                         "totalEnergyBurnedUnit": "KILOCALORIE",
-                        "totalDistance": sample.totalDistance?.doubleValue(for: HKUnit.meter()),
+                        "totalDistance": self.workoutTotal(
+                            sample, HealthDataReader.workoutDistanceTypeKeys, HKUnit.meter()
+                        ) ?? sample.totalDistance?.doubleValue(for: HKUnit.meter()),
+                        "totalFlightsClimbed": self.workoutTotal(
+                            sample, [HealthConstants.FLIGHTS_CLIMBED], HKUnit.count()
+                        ),
                         "totalDistanceUnit": "METER",
                         "date_from": Int(sample.startDate.timeIntervalSince1970 * 1000),
                         "date_to": Int(sample.endDate.timeIntervalSince1970 * 1000),
@@ -544,11 +573,16 @@ class HealthDataReader {
                         "workoutActivityType": self.workoutActivityTypeMap.first(where: {
                             $0.value == sample.workoutActivityType
                         })?.key,
-                        "totalEnergyBurned": sample.totalEnergyBurned?.doubleValue(
-                            for: HKUnit.kilocalorie()
-                        ),
+                        "totalEnergyBurned": self.workoutTotal(
+                            sample, [HealthConstants.ACTIVE_ENERGY_BURNED], HKUnit.kilocalorie()
+                        ) ?? sample.totalEnergyBurned?.doubleValue(for: HKUnit.kilocalorie()),
                         "totalEnergyBurnedUnit": "KILOCALORIE",
-                        "totalDistance": sample.totalDistance?.doubleValue(for: HKUnit.meter()),
+                        "totalDistance": self.workoutTotal(
+                            sample, HealthDataReader.workoutDistanceTypeKeys, HKUnit.meter()
+                        ) ?? sample.totalDistance?.doubleValue(for: HKUnit.meter()),
+                        "totalFlightsClimbed": self.workoutTotal(
+                            sample, [HealthConstants.FLIGHTS_CLIMBED], HKUnit.count()
+                        ),
                         "totalDistanceUnit": "METER",
                         "date_from": Int(sample.startDate.timeIntervalSince1970 * 1000),
                         "date_to": Int(sample.endDate.timeIntervalSince1970 * 1000),

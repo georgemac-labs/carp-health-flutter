@@ -1609,6 +1609,75 @@ class Health {
     return await _channel.invokeMethod('writeWorkoutData', args) == true;
   }
 
+  /// Write a workout to Apple Health together with the quantity samples recorded during it.
+  /// *ONLY FOR IOS*
+  ///
+  /// Unlike [writeWorkoutData], the [samples] are attached to the workout. HealthKit derives
+  /// the workout's totals (energy, distance, flights climbed, ...) from them, shows them as
+  /// part of the workout, and returns the totals when the workout is read.
+  ///
+  /// Samples are best-effort: if HealthKit rejects one, the workout is still saved with the
+  /// others. Returns the rejected samples, which is an empty list when everything was saved.
+  /// Throws a [PlatformException] if the workout itself could not be saved, in which case
+  /// nothing is saved.
+  ///
+  /// Parameters:
+  ///  - [activityType] The type of activity performed.
+  ///  - [start] The start time of the workout.
+  ///  - [end] The end time of the workout.
+  ///  - [samples] The samples to attach. Each must lie within [start] and [end].
+  ///  - [isIndoor] Whether the workout was performed indoors.
+  ///  - [averageMets] The workout's average metabolic equivalent of task.
+  ///  - [averageSpeed] The workout's average speed.
+  ///  - [maximumSpeed] The workout's maximum speed.
+  ///  - [speedUnit] The unit used for [averageSpeed] and [maximumSpeed].
+  ///  - [recordingMethod] The recording method of the workout's samples, manual or automatic.
+  Future<List<HealthWorkoutSample>> writeWorkoutWithSamples({
+    required HealthWorkoutActivityType activityType,
+    required DateTime start,
+    required DateTime end,
+    required List<HealthWorkoutSample> samples,
+    bool? isIndoor,
+    double? averageMets,
+    double? averageSpeed,
+    double? maximumSpeed,
+    HealthDataUnit speedUnit = HealthDataUnit.METER_PER_SECOND,
+    RecordingMethod recordingMethod = RecordingMethod.automatic,
+  }) async {
+    if (!Platform.isIOS) {
+      throw UnsupportedError("writeWorkoutWithSamples is only available on iOS");
+    }
+    if ([RecordingMethod.active, RecordingMethod.unknown].contains(recordingMethod)) {
+      throw ArgumentError("recordingMethod must be manual or automatic on iOS");
+    }
+    if (!_isOnIOS(activityType)) {
+      throw HealthException(activityType, "Workout activity type $activityType is not supported on iOS");
+    }
+    final args = <String, dynamic>{
+      'activityType': activityType.name,
+      'startTime': start.millisecondsSinceEpoch,
+      'endTime': end.millisecondsSinceEpoch,
+      'samples': [
+        for (final sample in samples)
+          {
+            'dataTypeKey': sample.type.name,
+            'value': sample.value,
+            'dataUnitKey': (sample.unit ?? dataTypeToUnit[sample.type]!).name,
+            'startTime': sample.startTime.millisecondsSinceEpoch,
+            'endTime': sample.endTime.millisecondsSinceEpoch,
+          },
+      ],
+      'isIndoor': isIndoor,
+      'averageMets': averageMets,
+      'averageSpeed': averageSpeed,
+      'maximumSpeed': maximumSpeed,
+      'speedUnit': speedUnit.name,
+      'recordingMethod': recordingMethod.toInt(),
+    };
+    final rejected = await _channel.invokeListMethod<int>('writeWorkoutWithSamples', args);
+    return [for (final index in rejected ?? const <int>[]) samples[index]];
+  }
+
   /// Start a new workout route recording session on iOS or Android.
   ///
   /// Returns a builder identifier that must be supplied in subsequent calls
@@ -1853,4 +1922,24 @@ Map<String, dynamic> _serializeWorkoutRouteLocationForNative(WorkoutRouteLocatio
   addIfNotNull('courseAccuracy', location.courseAccuracy);
 
   return map;
+}
+
+/// A quantity sample saved as part of a workout by [Health.writeWorkoutWithSamples].
+class HealthWorkoutSample {
+  /// A quantity type, e.g. [HealthDataType.ACTIVE_ENERGY_BURNED].
+  final HealthDataType type;
+  final double value;
+
+  /// Defaults to the standard unit of [type].
+  final HealthDataUnit? unit;
+  final DateTime startTime;
+  final DateTime endTime;
+
+  const HealthWorkoutSample({
+    required this.type,
+    required this.value,
+    this.unit,
+    required this.startTime,
+    required this.endTime,
+  });
 }

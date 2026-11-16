@@ -136,6 +136,10 @@ class WorkoutHealthValue extends HealthValue {
   /// Might not be available for all workouts.
   HealthDataUnit? totalStepsUnit;
 
+  /// The total flights of stairs climbed during the workout.
+  /// *ONLY FOR IOS*, and only for workouts that have flights attached.
+  int? totalFlightsClimbed;
+
   WorkoutHealthValue({
     required this.workoutActivityType,
     this.totalEnergyBurned,
@@ -144,6 +148,7 @@ class WorkoutHealthValue extends HealthValue {
     this.totalDistanceUnit,
     this.totalSteps,
     this.totalStepsUnit,
+    this.totalFlightsClimbed,
   });
 
   /// Create a [WorkoutHealthValue] based on a health data point from native data format.
@@ -164,6 +169,9 @@ class WorkoutHealthValue extends HealthValue {
     totalStepsUnit: dataPoint['totalStepsUnit'] != null
         ? HealthDataUnit.values.firstWhere((element) => element.name == dataPoint['totalStepsUnit'])
         : null,
+    totalFlightsClimbed: dataPoint['totalFlightsClimbed'] != null
+        ? (dataPoint['totalFlightsClimbed'] as num).toInt()
+        : null,
   );
 
   @override
@@ -181,7 +189,8 @@ class WorkoutHealthValue extends HealthValue {
            totalDistance: $totalDistance,
            totalDistanceUnit: ${totalDistanceUnit?.name}
            totalSteps: $totalSteps,
-           totalStepsUnit: ${totalStepsUnit?.name}""";
+           totalStepsUnit: ${totalStepsUnit?.name},
+           totalFlightsClimbed: $totalFlightsClimbed""";
 
   @override
   bool operator ==(Object other) =>
@@ -192,7 +201,8 @@ class WorkoutHealthValue extends HealthValue {
       totalDistance == other.totalDistance &&
       totalDistanceUnit == other.totalDistanceUnit &&
       totalSteps == other.totalSteps &&
-      totalStepsUnit == other.totalStepsUnit;
+      totalStepsUnit == other.totalStepsUnit &&
+      totalFlightsClimbed == other.totalFlightsClimbed;
 
   @override
   int get hashCode => Object.hash(
@@ -203,6 +213,7 @@ class WorkoutHealthValue extends HealthValue {
     totalDistanceUnit,
     totalSteps,
     totalStepsUnit,
+    totalFlightsClimbed,
   );
 }
 

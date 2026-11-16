@@ -915,4 +915,154 @@ class HealthDataWriter {
             }
         )
     }
+
+    /// Writes a workout together with the quantity samples recorded during it.
+    ///
+    /// The workout is built with HKWorkoutBuilder, so the samples are attached to it and
+    /// HealthKit derives the workout's totals (energy, distance, ...) from them.
+    ///
+    /// Samples are best-effort: if HealthKit rejects one, the workout is still saved with the
+    /// rest. The Flutter result is the list of indexes of the rejected samples. Only a failure
+    /// to save the workout itself is reported as an error, and then nothing is saved.
+    /// - Parameters:
+    ///   - call: Flutter method call
+    ///   - result: Flutter result callback
+    func writeWorkoutWithSamples(call: FlutterMethodCall, result: @escaping FlutterResult) throws {
+        guard let arguments = call.arguments as? NSDictionary,
+              let activityType = (arguments["activityType"] as? String),
+              let startTime = (arguments["startTime"] as? NSNumber),
+              let endTime = (arguments["endTime"] as? NSNumber),
+              let recordingMethod = (arguments["recordingMethod"] as? Int),
+              let sampleArguments = arguments["samples"] as? [NSDictionary],
+              let activityTypeValue = workoutActivityTypeMap[activityType]
+        else {
+            throw PluginError(
+                message: "Invalid Arguments - activityType, startTime, endTime or samples invalid"
+            )
+        }
+
+        let dateFrom = HealthUtilities.dateFromMilliseconds(startTime.doubleValue)
+        let dateTo = HealthUtilities.dateFromMilliseconds(endTime.doubleValue)
+        let sampleMetadata: [String: Any] = [
+            HKMetadataKeyWasUserEntered: NSNumber(
+                value: recordingMethod == HealthConstants.RecordingMethod.manual.rawValue
+            ),
+        ]
+
+        let samples: [HKSample] = try sampleArguments.map { sample in
+            guard let value = sample["value"] as? Double,
+                  let typeKey = sample["dataTypeKey"] as? String,
+                  let unitKey = sample["dataUnitKey"] as? String,
+                  let sampleStart = sample["startTime"] as? NSNumber,
+                  let sampleEnd = sample["endTime"] as? NSNumber,
+                  let quantityType = dataTypesDict[typeKey] as? HKQuantityType,
+                  let unit = unitDict[unitKey]
+            else {
+                throw PluginError(message: "Invalid Arguments - workout sample \(sample)")
+            }
+            return HKQuantitySample(
+                type: quantityType,
+                quantity: HKQuantity(unit: unit, doubleValue: value),
+                start: HealthUtilities.dateFromMilliseconds(sampleStart.doubleValue),
+                end: HealthUtilities.dateFromMilliseconds(sampleEnd.doubleValue),
+                metadata: sampleMetadata
+            )
+        }
+
+        let configuration = HKWorkoutConfiguration()
+        configuration.activityType = activityTypeValue
+        var metadata: [String: Any] = [:]
+        if let isIndoor = arguments["isIndoor"] as? Bool {
+            metadata[HKMetadataKeyIndoorWorkout] = NSNumber(value: isIndoor)
+            configuration.locationType = isIndoor ? .indoor : .outdoor
+        }
+        if let averageMets = arguments["averageMets"] as? Double {
+            metadata[HKMetadataKeyAverageMETs] = HKQuantity(
+                unit: HKUnit(from: "kcal/(kg*hr)"),
+                doubleValue: averageMets
+            )
+        }
+        if let speedUnitKey = arguments["speedUnit"] as? String,
+           let speedUnit = unitDict[speedUnitKey]
+        {
+            if let averageSpeed = arguments["averageSpeed"] as? Double {
+                metadata[HKMetadataKeyAverageSpeed] = HKQuantity(
+                    unit: speedUnit,
+                    doubleValue: averageSpeed
+                )
+            }
+            if let maximumSpeed = arguments["maximumSpeed"] as? Double {
+                metadata[HKMetadataKeyMaximumSpeed] = HKQuantity(
+                    unit: speedUnit,
+                    doubleValue: maximumSpeed
+                )
+            }
+        }
+
+        let builder = HKWorkoutBuilder(
+            healthStore: healthStore, configuration: configuration, device: nil
+        )
+
+        func fail(_ step: String, _ error: Error?) {
+            builder.discardWorkout()
+            let reason = error?.localizedDescription ?? "unknown"
+            print("Error Saving Workout (\(step)): \(reason)")
+            DispatchQueue.main.async {
+                result(
+                    FlutterError(
+                        code: "WORKOUT_WRITE_ERROR",
+                        message: "Error saving workout (\(step)): \(reason)",
+                        details: nil
+                    )
+                )
+            }
+        }
+
+        func finish(rejected: [Int]) {
+            builder.endCollection(withEnd: dateTo) { success, error in
+                guard success else { return fail("endCollection", error) }
+                builder.finishWorkout { workout, error in
+                    guard workout != nil else { return fail("finishWorkout", error) }
+                    DispatchQueue.main.async {
+                        result(rejected)
+                    }
+                }
+            }
+        }
+
+        func addMetadata(rejected: [Int]) {
+            guard !metadata.isEmpty else { return finish(rejected: rejected) }
+            builder.addMetadata(metadata) { success, error in
+                guard success else { return fail("addMetadata", error) }
+                finish(rejected: rejected)
+            }
+        }
+
+        // Only reached when adding all samples at once failed: HealthKit does not say which
+        // sample it objected to, so each is offered on its own and the rejected ones skipped.
+        func addIndividually(from index: Int, rejected: [Int]) {
+            guard index < samples.count else { return addMetadata(rejected: rejected) }
+            builder.add([samples[index]]) { success, error in
+                if !success {
+                    print(
+                        "Skipping workout sample \(samples[index].sampleType.identifier): "
+                            + (error?.localizedDescription ?? "unknown")
+                    )
+                }
+                addIndividually(from: index + 1, rejected: success ? rejected : rejected + [index])
+            }
+        }
+
+        builder.beginCollection(withStart: dateFrom) { success, error in
+            guard success else { return fail("beginCollection", error) }
+            guard !samples.isEmpty else { return addMetadata(rejected: []) }
+            builder.add(samples) { success, _ in
+                if success {
+                    addMetadata(rejected: [])
+                } else {
+                    addIndividually(from: 0, rejected: [])
+                }
+            }
+        }
+    }
 }
