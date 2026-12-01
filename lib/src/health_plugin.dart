@@ -368,6 +368,11 @@ class Health {
   ///   use [isActivitySummaryAuthorizationRequired] even when workout write access
   ///   already exists. Read denial cannot be inferred from this method's result.
   ///
+  /// * [includeHealthDataHistory] - Also request access to data from before the
+  ///   app was first granted read access, in the same Health Connect screen, on
+  ///   devices that support it. Ignored on iOS. Check it with
+  ///   [isHealthDataHistoryAuthorized].
+  ///
   ///  Caveats:
   ///
   ///  * This method may block if permissions are already granted. Hence, check
@@ -379,6 +384,7 @@ class Health {
   Future<bool> requestAuthorization(List<HealthDataType> types, {
     List<HealthDataAccess>? permissions,
     bool includeActivitySummaryRead = false,
+    bool includeHealthDataHistory = false,
   }) async {
     await _checkIfHealthConnectAvailableOnAndroid();
     if (permissions != null && permissions.length != types.length) {
@@ -419,6 +425,7 @@ class Health {
       'types': keys,
       "permissions": mPermissions,
       'includeActivitySummaryRead': includeActivitySummaryRead,
+      'includeHealthDataHistory': includeHealthDataHistory,
     });
     return isAuthorized ?? false;
   }

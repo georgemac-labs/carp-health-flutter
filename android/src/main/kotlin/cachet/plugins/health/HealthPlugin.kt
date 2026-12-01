@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
 import androidx.annotation.NonNull
 import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.HealthConnectFeatures
 import androidx.health.connect.client.PermissionController
 import androidx.health.connect.client.permission.HealthPermission
 import io.flutter.embedding.engine.plugins.FlutterPlugin
@@ -331,7 +332,16 @@ class HealthPlugin(private var channel: MethodChannel? = null) :
             return
         }
 
-        healthConnectRequestPermissionsLauncher!!.launch(permList.toSet())
+        val requested = permList.toMutableSet()
+        if (call.argument<Boolean>("includeHealthDataHistory") == true &&
+                healthConnectClient.features.getFeatureStatus(
+                        HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_HISTORY
+                ) == HealthConnectFeatures.FEATURE_STATUS_AVAILABLE
+        ) {
+            requested.add(HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY)
+        }
+
+        healthConnectRequestPermissionsLauncher!!.launch(requested)
     }
 
     /**
