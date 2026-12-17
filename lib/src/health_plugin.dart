@@ -1225,6 +1225,59 @@ class Health {
     return removeDuplicates(dataPoints);
   }
 
+  /// Lists the workouts between [startTime] and [endTime], without the distance
+  /// and energy recorded during them. Android only.
+  ///
+  /// Health Connect stores those as separate records, and
+  /// [getHealthDataFromTypes] makes several requests per workout to collect
+  /// them. This makes one request per page of workouts; follow it with
+  /// [getWorkoutTotals] for the workouts whose totals are wanted.
+  Future<List<HealthWorkoutSummary>> getWorkoutSummaries({
+    required DateTime startTime,
+    required DateTime endTime,
+  }) async {
+    if (!Platform.isAndroid) {
+      throw UnsupportedError('getWorkoutSummaries is only available on Android');
+    }
+    await _checkIfHealthConnectAvailableOnAndroid();
+    final workouts = await _channel.invokeListMethod<Map<Object?, Object?>>('getWorkoutSummaries', {
+      'startTime': startTime.millisecondsSinceEpoch,
+      'endTime': endTime.millisecondsSinceEpoch,
+    });
+    return [for (final workout in workouts ?? const <Map<Object?, Object?>>[]) HealthWorkoutSummary._(workout)];
+  }
+
+  /// Totals what was recorded between [startTime] and [endTime] in a single
+  /// request. Android only.
+  ///
+  /// Records several apps made of the same activity are counted once. Give
+  /// [sourceName], a package name, to count only that app's records. Distance
+  /// takes many times longer than the rest, so leave it out if not needed.
+  Future<HealthWorkoutTotals> getWorkoutTotals({
+    required DateTime startTime,
+    required DateTime endTime,
+    String? sourceName,
+    bool includeDistance = true,
+  }) async {
+    if (!Platform.isAndroid) {
+      throw UnsupportedError('getWorkoutTotals is only available on Android');
+    }
+    await _checkIfHealthConnectAvailableOnAndroid();
+    final totals = await _channel.invokeMapMethod<String, Object?>('getWorkoutTotals', {
+      'startTime': startTime.millisecondsSinceEpoch,
+      'endTime': endTime.millisecondsSinceEpoch,
+      'sourceName': sourceName,
+      'includeDistance': includeDistance,
+    });
+    double? total(String key) => (totals?[key] as num?)?.toDouble();
+    return HealthWorkoutTotals(
+      distanceMeters: total('distance'),
+      activeKilocalories: total('activeEnergyBurned'),
+      totalKilocalories: total('totalEnergyBurned'),
+      floorsClimbed: total('floorsClimbed'),
+    );
+  }
+
   /// Fetch a list of health data points based on [types].
   /// You can also specify the [recordingMethodsToFilter] to filter the data points.
   /// If not specified, all data points will be included.Vkk
@@ -1948,5 +2001,57 @@ class HealthWorkoutSample {
     this.unit,
     required this.startTime,
     required this.endTime,
+  });
+}
+
+/// A workout as listed by [Health.getWorkoutSummaries].
+class HealthWorkoutSummary {
+  final String uuid;
+  final HealthWorkoutActivityType activityType;
+  final DateTime startTime;
+  final DateTime endTime;
+
+  /// The package name of the app that wrote the workout.
+  final String sourceName;
+
+  /// When the workout was last written, for telling whether a copy is current.
+  final DateTime lastModified;
+
+  const HealthWorkoutSummary({
+    required this.uuid,
+    required this.activityType,
+    required this.startTime,
+    required this.endTime,
+    required this.sourceName,
+    required this.lastModified,
+  });
+
+  HealthWorkoutSummary._(Map<Object?, Object?> data)
+    : uuid = data['uuid'] as String,
+      activityType = HealthWorkoutActivityType.values.firstWhere(
+        (type) => type.name == data['workoutActivityType'],
+        orElse: () => HealthWorkoutActivityType.OTHER,
+      ),
+      startTime = DateTime.fromMillisecondsSinceEpoch(data['date_from'] as int),
+      endTime = DateTime.fromMillisecondsSinceEpoch(data['date_to'] as int),
+      sourceName = data['source_name'] as String,
+      lastModified = DateTime.fromMillisecondsSinceEpoch(data['last_modified'] as int);
+}
+
+/// What was recorded over one time span. Anything nobody recorded is null.
+class HealthWorkoutTotals {
+  final double? distanceMeters;
+  final double? activeKilocalories;
+
+  /// Active and resting energy together, given only if no active energy was
+  /// recorded.
+  final double? totalKilocalories;
+  final double? floorsClimbed;
+
+  const HealthWorkoutTotals({
+    this.distanceMeters,
+    this.activeKilocalories,
+    this.totalKilocalories,
+    this.floorsClimbed,
   });
 }

@@ -9,6 +9,7 @@ import androidx.health.connect.client.records.*
 import androidx.health.connect.client.records.ExerciseRouteResult.ConsentRequired
 import androidx.health.connect.client.records.ExerciseRouteResult.Data
 import androidx.health.connect.client.records.ExerciseRouteResult.NoData
+import androidx.health.connect.client.records.metadata.DataOrigin
 import androidx.health.connect.client.request.AggregateGroupByDurationRequest
 import androidx.health.connect.client.request.AggregateRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
@@ -131,10 +132,120 @@ class HealthDataReader(
                     "Unable to return $dataType due to the following exception:"
                 )
                 Log.e("FLUTTER_HEALTH::ERROR", Log.getStackTraceString(e))
-                result.success(emptyList<Map<String, Any?>>()) // Return empty list instead of null
+                // An empty list would be indistinguishable from "no data". Health Connect
+                // refuses reads once the app leaves the foreground, e.g. on screen lock.
+                result.error("HEALTH_ERROR", "Error getting health data: ${e.message}", null)
             }
         }
     }
+
+    /**
+     * Lists workouts without reading the data recorded during them, which costs one request per
+     * page rather than several per workout. See [getWorkoutTotals] for the rest.
+     *
+     * @param call Method call containing 'startTime' and 'endTime'
+     * @param result Flutter result callback returning a list of workout maps
+     */
+    fun getWorkoutSummaries(call: MethodCall, result: Result) {
+        val timeRange = timeRangeOf(call)
+        scope.launch {
+            try {
+                val workouts = mutableListOf<Map<String, Any?>>()
+                var pageToken: String? = null
+                do {
+                    val response = healthConnectClient.readRecords(
+                        ReadRecordsRequest(
+                            recordType = ExerciseSessionRecord::class,
+                            timeRangeFilter = timeRange,
+                            pageToken = pageToken,
+                        )
+                    )
+                    for (record in response.records) {
+                        workouts.add(
+                            mapOf(
+                                "uuid" to record.metadata.id,
+                                "workoutActivityType" to workoutTypeName(record),
+                                "date_from" to record.startTime.toEpochMilli(),
+                                "date_to" to record.endTime.toEpochMilli(),
+                                "source_name" to record.metadata.dataOrigin.packageName,
+                                "last_modified" to
+                                    record.metadata.lastModifiedTime.toEpochMilli(),
+                            )
+                        )
+                    }
+                    pageToken = response.pageToken
+                } while (!pageToken.isNullOrEmpty())
+                result.success(workouts)
+            } catch (e: Exception) {
+                Log.e("FLUTTER_HEALTH::ERROR", Log.getStackTraceString(e))
+                result.error("HEALTH_ERROR", "Error listing workouts: ${e.message}", null)
+            }
+        }
+    }
+
+    /**
+     * Totals what was recorded over one time span, in a single request. Health Connect does the
+     * summing, so overlapping records from several apps are not counted twice.
+     *
+     * Total calories are given only if no active ones were recorded. Where nobody recorded either,
+     * Health Connect answers with an estimate from the resting rate, without naming a source;
+     * that counts as nothing recorded.
+     *
+     * @param call Method call containing 'startTime', 'endTime' and optionally 'sourceName', the
+     * package whose records alone should count, and 'includeDistance' (default true), as distance
+     * takes many times longer than the rest
+     * @param result Flutter result callback returning a map; a total nobody recorded is null
+     */
+    fun getWorkoutTotals(call: MethodCall, result: Result) {
+        val timeRange = timeRangeOf(call)
+        val sourceName = call.argument<String>("sourceName")
+        val includeDistance = call.argument<Boolean>("includeDistance") ?: true
+        scope.launch {
+            try {
+                val totals = healthConnectClient.aggregate(
+                    AggregateRequest(
+                        metrics = setOfNotNull(
+                            DistanceRecord.DISTANCE_TOTAL.takeIf { includeDistance },
+                            ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
+                            FloorsClimbedRecord.FLOORS_CLIMBED_TOTAL,
+                        ),
+                        timeRangeFilter = timeRange,
+                        dataOriginFilter =
+                            if (sourceName == null) emptySet() else setOf(DataOrigin(sourceName)),
+                    )
+                )
+                val active = totals[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]
+                val total = if (active != null) null else healthConnectClient.aggregate(
+                    AggregateRequest(
+                        metrics = setOf(TotalCaloriesBurnedRecord.ENERGY_TOTAL),
+                        timeRangeFilter = timeRange,
+                        dataOriginFilter =
+                            if (sourceName == null) emptySet() else setOf(DataOrigin(sourceName)),
+                    )
+                ).takeIf { it.dataOrigins.isNotEmpty() }?.get(TotalCaloriesBurnedRecord.ENERGY_TOTAL)
+                result.success(
+                    mapOf(
+                        "distance" to totals[DistanceRecord.DISTANCE_TOTAL]?.inMeters,
+                        "activeEnergyBurned" to active?.inKilocalories,
+                        "totalEnergyBurned" to total?.inKilocalories,
+                        "floorsClimbed" to totals[FloorsClimbedRecord.FLOORS_CLIMBED_TOTAL],
+                    )
+                )
+            } catch (e: Exception) {
+                Log.e("FLUTTER_HEALTH::ERROR", Log.getStackTraceString(e))
+                result.error("HEALTH_ERROR", "Error totalling a workout: ${e.message}", null)
+            }
+        }
+    }
+
+    private fun timeRangeOf(call: MethodCall) = TimeRangeFilter.between(
+        Instant.ofEpochMilli(call.argument<Long>("startTime")!!),
+        Instant.ofEpochMilli(call.argument<Long>("endTime")!!),
+    )
+
+    private fun workoutTypeName(record: ExerciseSessionRecord) =
+        HealthConstants.workoutTypeMap.filterValues { it == record.exerciseType }.keys.firstOrNull()
+            ?: "OTHER"
 
     /**
      * Retrieves single health data point by given UUID and type.
@@ -647,10 +758,7 @@ class HealthDataReader(
                 mapOf<String, Any?>(
                     "uuid" to record.metadata.id,
                     "workoutActivityType" to
-                            (HealthConstants.workoutTypeMap
-                                .filterValues { it == record.exerciseType }
-                                .keys
-                                .firstOrNull() ?: "OTHER"),
+                            workoutTypeName(record),
                     "totalDistance" to if (totalDistance == 0.0) null else totalDistance,
                     "totalDistanceUnit" to "METER",
                     "totalEnergyBurned" to if (totalEnergyBurned == 0.0) null else totalEnergyBurned,
